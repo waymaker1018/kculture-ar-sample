@@ -99,10 +99,65 @@ function glowTexture() {
   });
 }
 
-function buildContent(image) {
+// Drone show: thousands of glowing points lift off the card, fly into the shape of the
+// card picture (with depth from brightness), then the real picture appears. After that the
+// swarm keeps changing formation: picture -> burst sphere -> the card's emoji -> picture.
+// Everything is built from the card image itself, so it works for all 100 cards.
+const GRID = 80;            // picture is sampled on an 80 x 80 grid (~6400 drones)
+const DEPTH = 0.16;         // how far bright pixels come forward (relief)
+const STAND = Math.PI * 0.42; // the formation stands up from the card like a pop-up page
+
+function samplePicture(image, aspect) {
+  const gx = GRID, gy = Math.max(8, Math.round(GRID * aspect));
+  const cv = document.createElement('canvas');
+  cv.width = gx; cv.height = gy;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.drawImage(image, 0, 0, gx, gy);
+  const px = g.getImageData(0, 0, gx, gy).data;
+  const pts = [];
+  for (let j = 0; j < gy; j++) {
+    for (let i = 0; i < gx; i++) {
+      const k = (j * gx + i) * 4;
+      const r = px[k] / 255, gg = px[k + 1] / 255, b = px[k + 2] / 255;
+      const lum = 0.299 * r + 0.587 * gg + 0.114 * b;
+      const sat = Math.max(r, gg, b) - Math.min(r, gg, b);
+      pts.push({
+        x: (i + 0.5) / gx - 0.5,
+        y: (1 - (j + 0.5) / gy) * aspect,
+        z: (lum - 0.5) * DEPTH + sat * DEPTH * 0.5,
+        r, g: gg, b,
+      });
+    }
+  }
+  return pts;
+}
+
+function sampleEmoji(ch) {
+  const S = 96;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.font = `${S * 0.8}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
+  g.fillText(ch, S / 2, S / 2 + 4);
+  const px = g.getImageData(0, 0, S, S).data;
+  const pts = [];
+  for (let j = 0; j < S; j++) {
+    for (let i = 0; i < S; i++) {
+      const k = (j * S + i) * 4;
+      if (px[k + 3] > 140) pts.push({ x: i / S - 0.5, y: 1 - j / S, r: px[k] / 255, g: px[k + 1] / 255, b: px[k + 2] / 255 });
+    }
+  }
+  return pts.length > 60 ? pts : null; // no colour-emoji font: skip this formation
+}
+
+function buildContent(image, opts = {}) {
   const aspect = image.height / image.width; // target height when width = 1
   const root = new THREE.Group();
+  const rand = window.ARC.rng(card.id + '-drones');
+  const catColor = new THREE.Color(cat.color), catSoft = new THREE.Color(cat.accent);
 
+  // Glow under the card.
   const glow = new THREE.Mesh(
     new THREE.PlaneGeometry(1.6, 1.6),
     new THREE.MeshBasicMaterial({ map: glowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })
@@ -110,74 +165,236 @@ function buildContent(image) {
   glow.position.z = 0.002;
   root.add(glow);
 
-  // Pivot on the bottom edge of the picture, so it stands up like a pop-up book.
-  const pivot = new THREE.Group();
-  pivot.position.set(0, -aspect / 2, 0.01);
-  root.add(pivot);
+  // "Stand" frame: x across, y up the standing page, z towards the viewer.
+  const stand = new THREE.Group();
+  stand.position.set(0, -aspect / 2, 0.02);
+  stand.rotation.x = STAND;
+  root.add(stand);
+  stand.updateMatrix();
+  const standM = stand.matrix;
 
-  const holder = new THREE.Group();
-  pivot.add(holder);
-
+  // The real picture, shown once the drones have drawn it.
   const tex = new THREE.Texture(image);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  const frame = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.08, aspect + 0.08),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
-  );
-  frame.position.set(0, aspect / 2, -0.003);
-  const pic = new THREE.Mesh(
-    new THREE.PlaneGeometry(1, aspect),
-    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
-  );
-  pic.position.set(0, aspect / 2, 0);
-  holder.add(frame, pic);
+  const picMat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, transparent: true, opacity: 0, depthWrite: false });
+  const pic = new THREE.Mesh(new THREE.PlaneGeometry(1, aspect), picMat);
+  pic.position.set(0, aspect / 2, -0.01);
+  stand.add(pic);
 
   const label = new THREE.Mesh(
     new THREE.PlaneGeometry(0.9, 0.9 * 280 / 1024),
-    new THREE.MeshBasicMaterial({ map: labelTexture(), transparent: true, side: THREE.DoubleSide, depthWrite: false })
+    new THREE.MeshBasicMaterial({ map: labelTexture(), transparent: true, side: THREE.DoubleSide, depthWrite: false, opacity: 0 })
   );
-  label.position.set(0, aspect + 0.22, 0.02);
-  holder.add(label);
+  label.position.set(0, aspect + 0.22, 0.05);
+  stand.add(label);
 
-  // Sparkles rising from the card: the card's emoji plus stars.
+  // ---------- formations (all in the anchor frame, so the swarm can fly between them) ----------
+  const picPts = samplePicture(image, aspect);
+  const N = picPts.length;
+  const v = new THREE.Vector3();
+  const toAnchor = (x, y, z) => v.set(x, y, z).applyMatrix4(standM);
+
+  const shapes = {};
+  const make = () => ({ pos: new Float32Array(N * 3), col: new Float32Array(N * 3) });
+
+  // Launch pad: scattered on the card surface.
+  shapes.pad = make();
+  for (let i = 0; i < N; i++) {
+    shapes.pad.pos.set([(rand() - 0.5) * 1.05, (rand() - 0.5) * aspect * 1.05, 0.01 + rand() * 0.02], i * 3);
+    const c = rand() < 0.5 ? catColor : catSoft;
+    shapes.pad.col.set([0.55 + c.r * 0.45, 0.55 + c.g * 0.45, 0.55 + c.b * 0.45], i * 3);
+  }
+
+  // The picture, with relief.
+  shapes.picture = make();
+  for (let i = 0; i < N; i++) {
+    const p = picPts[i];
+    toAnchor(p.x, p.y, p.z);
+    shapes.picture.pos.set([v.x, v.y, v.z], i * 3);
+    shapes.picture.col.set([p.r, p.g, p.b], i * 3);
+  }
+
+  // A burst sphere floating above the card (Fibonacci sphere, rainbow-ish in category colours).
+  shapes.sphere = make();
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const sc = new THREE.Color();
+  for (let i = 0; i < N; i++) {
+    const y = 1 - (i / (N - 1)) * 2, r = Math.sqrt(1 - y * y), th = golden * i;
+    const R = 0.5 + (rand() - 0.5) * 0.04;
+    shapes.sphere.pos.set([Math.cos(th) * r * R, Math.sin(th) * r * R, 0.75 * aspect + y * R], i * 3);
+    sc.setHSL((i / N + y * 0.15 + 1) % 1, 0.85, 0.62);
+    shapes.sphere.col.set([sc.r, sc.g, sc.b], i * 3);
+  }
+
+  // The card's emoji, standing up and puffed out a little.
+  const emojiPts = sampleEmoji(card.emoji);
+  if (emojiPts) {
+    shapes.emoji = make();
+    for (let i = 0; i < N; i++) {
+      const p = emojiPts[Math.floor(rand() * emojiPts.length)];
+      const jx = (rand() - 0.5) / 96, jy = (rand() - 0.5) / 96;
+      const dz = (rand() - 0.5) * 0.08 * Math.cos((p.x) * Math.PI) * Math.cos((p.y - 0.5) * Math.PI);
+      toAnchor((p.x + jx) * 0.95, (p.y + jy) * 0.95 * aspect + 0.05, dz);
+      shapes.emoji.pos.set([v.x, v.y, v.z], i * 3);
+      shapes.emoji.col.set([p.r, p.g, p.b], i * 3);
+    }
+  }
+
+  // ---------- the swarm ----------
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(shapes.pad.pos);
+  const col = new Float32Array(shapes.pad.col);
+  const size = new Float32Array(N), phase = new Float32Array(N), delay = new Float32Array(N), lift = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    size[i] = (opts.night ? 0.017 : 0.02) + rand() * 0.006;
+    phase[i] = rand() * Math.PI * 2;
+    delay[i] = rand();
+    lift[i] = 0.15 + rand() * 0.35;
+  }
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+  geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0.6), 2.5);
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { uTime: { value: 0 }, uHalfH: { value: 400 }, uAlpha: { value: 0 }, uSize: { value: 1 } },
+    vertexShader: `
+      attribute vec3 aColor; attribute float aSize; attribute float aPhase;
+      uniform float uTime, uHalfH, uSize;
+      varying vec3 vColor; varying float vTw;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float worldScale = length(modelViewMatrix[0].xyz);
+        gl_PointSize = max(1.5, aSize * uSize * worldScale * projectionMatrix[1][1] * uHalfH / -mv.z);
+        vColor = aColor;
+        vTw = 0.75 + 0.25 * sin(uTime * 5.0 + aPhase);
+      }`,
+    fragmentShader: `
+      uniform float uAlpha;
+      varying vec3 vColor; varying float vTw;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        float core = smoothstep(0.5, 0.0, d);
+        float halo = core * core;
+        vec3 c = mix(vColor * 1.25, vec3(1.0), pow(core, 5.0) * 0.7);
+        gl_FragColor = vec4(c, (0.35 * core + 0.65 * halo) * 1.6 * uAlpha * vTw);
+      }`,
+  });
+  const swarm = new THREE.Points(geo, mat);
+  swarm.frustumCulled = false;
+  root.add(swarm);
+
+  // Sparkles rising from the card: the card's emoji plus stars (kept from the first version).
   const sparkles = [];
   const texEmoji = glyphTexture(card.emoji);
   const texStar = glyphTexture('✦', cat.accent);
-  const rand = window.ARC.rng(card.id);
-  for (let i = 0; i < 26; i++) {
+  for (let i = 0; i < 18; i++) {
     const isEmoji = i % 4 === 0;
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: isEmoji ? texEmoji : texStar, transparent: true, depthWrite: false }));
-    const a = rand() * Math.PI * 2, d = 0.25 + rand() * 0.45;
-    s.userData = { x: Math.cos(a) * d, y: Math.sin(a) * d * aspect, speed: 0.15 + rand() * 0.25, phase: rand(), size: isEmoji ? 0.16 : 0.07 + rand() * 0.05 };
+    const a = rand() * Math.PI * 2, d = 0.3 + rand() * 0.45;
+    s.userData = { x: Math.cos(a) * d, y: Math.sin(a) * d * aspect, speed: 0.15 + rand() * 0.25, phase: rand(), size: isEmoji ? 0.14 : 0.06 + rand() * 0.04 };
     s.scale.setScalar(0.001);
     root.add(s);
     sparkles.push(s);
   }
 
-  let t0 = null;
-  const easeOutBack = (x) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * (x - 1) ** 3 + c1 * (x - 1) ** 2; };
+  // ---------- choreography ----------
+  const fromPos = new Float32Array(N * 3), fromCol = new Float32Array(N * 3);
+  let flight = null;               // { to, start, dur, spread, arc }
+  let picTarget = 0, alphaTarget = 0, sizeTarget = 1, labelOn = false;
+  const ease = (x) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2);
   const clamp = (x) => Math.min(1, Math.max(0, x));
+
+  function fly(name, t, dur, spread, arc) {
+    const to = shapes[name] || shapes.sphere;
+    fromPos.set(pos); fromCol.set(col);
+    flight = { to, start: t, dur, spread, arc, done: false };
+  }
+
+  const intro = [
+    [0.0, () => { alphaTarget = 1; sizeTarget = 1.25; }],
+    [0.5, (t) => fly('picture', t, 1.7, 1.0, 0.45)],
+    [3.4, () => { picTarget = 1; alphaTarget = 0.35; sizeTarget = 0.7; labelOn = true; }],
+  ];
+  const LOOP_START = 7, LOOP = 14;
+  const loop = [
+    [0.0, () => { picTarget = 0; alphaTarget = 1; sizeTarget = 1.1; labelOn = false; }],
+    [0.5, (t) => fly('sphere', t, 1.5, 0.5, 0.3)],
+    [3.5, (t) => fly(shapes.emoji ? 'emoji' : 'picture', t, 1.6, 0.6, 0.2)],
+    [7.5, (t) => fly('picture', t, 1.8, 0.7, 0.35)],
+    [10.6, () => { picTarget = 1; alphaTarget = 0.35; sizeTarget = 0.7; labelOn = true; }],
+  ];
+
+  let t0 = null, lastIntro = -1, lastLoop = -1, lastCycle = -1, prev = 0;
+
+  function reset() {
+    t0 = null; lastIntro = -1; lastLoop = -1; lastCycle = -1; flight = null;
+    pos.set(shapes.pad.pos); col.set(shapes.pad.col);
+    geo.attributes.position.needsUpdate = true; geo.attributes.aColor.needsUpdate = true;
+    picTarget = 0; alphaTarget = 0; sizeTarget = 1; labelOn = false;
+    picMat.opacity = 0; mat.uniforms.uAlpha.value = 0; label.material.opacity = 0;
+  }
+  reset();
 
   return {
     root,
-    reset() { t0 = null; },
+    reset,
+    setViewportHeight(h) { mat.uniforms.uHalfH.value = h / 2; },
     update(t) {
-      if (t0 === null) t0 = t;
-      const e = t - t0;
-      const p = clamp(e / 0.9);
-      const k = easeOutBack(p);
-      pivot.rotation.x = k * Math.PI * 0.42;
-      pivot.rotation.z = p >= 1 ? Math.sin(t * 1.3) * 0.04 : 0;
-      holder.scale.setScalar(0.55 + 0.45 * k);
-      holder.position.y = p >= 1 ? Math.sin(t * 2) * 0.03 : 0;
-      label.material.opacity = clamp((e - 0.7) / 0.4);
-      label.scale.setScalar(0.6 + 0.4 * clamp((e - 0.7) / 0.4));
+      if (t0 === null) { t0 = t; prev = t; }
+      const e = t - t0, dt = Math.min(0.1, t - prev);
+      prev = t;
+
+      // Timeline
+      for (let k = lastIntro + 1; k < intro.length && e >= intro[k][0]; k++) { intro[k][1](t); lastIntro = k; }
+      if (e >= LOOP_START) {
+        const cycle = Math.floor((e - LOOP_START) / LOOP), le = (e - LOOP_START) % LOOP;
+        if (cycle !== lastCycle) { lastCycle = cycle; lastLoop = -1; }
+        for (let k = lastLoop + 1; k < loop.length && le >= loop[k][0]; k++) { loop[k][1](t); lastLoop = k; }
+      }
+
+      // Flight between formations: staggered start, eased, arcing up and swirling.
+      if (flight && !flight.done) {
+        const { to, start, dur, spread, arc } = flight;
+        let all = true;
+        for (let i = 0; i < N; i++) {
+          const p = clamp((t - start - delay[i] * spread) / dur);
+          if (p < 1) all = false;
+          const q = ease(p), bump = Math.sin(Math.PI * q);
+          const i3 = i * 3;
+          const sw = bump * 0.08 * Math.sin(phase[i] + q * 6);
+          pos[i3] = fromPos[i3] + (to.pos[i3] - fromPos[i3]) * q + sw;
+          pos[i3 + 1] = fromPos[i3 + 1] + (to.pos[i3 + 1] - fromPos[i3 + 1]) * q + bump * 0.08 * Math.cos(phase[i] + q * 6);
+          pos[i3 + 2] = fromPos[i3 + 2] + (to.pos[i3 + 2] - fromPos[i3 + 2]) * q + bump * arc * lift[i];
+          col[i3] = fromCol[i3] + (to.col[i3] - fromCol[i3]) * q;
+          col[i3 + 1] = fromCol[i3 + 1] + (to.col[i3 + 1] - fromCol[i3 + 1]) * q;
+          col[i3 + 2] = fromCol[i3 + 2] + (to.col[i3 + 2] - fromCol[i3 + 2]) * q;
+        }
+        geo.attributes.position.needsUpdate = true;
+        geo.attributes.aColor.needsUpdate = true;
+        if (all) flight.done = true;
+      }
+
+      // Smooth fades.
+      const k = 1 - Math.exp(-dt * 3);
+      picMat.opacity += (picTarget - picMat.opacity) * k;
+      mat.uniforms.uAlpha.value += (alphaTarget - mat.uniforms.uAlpha.value) * k;
+      mat.uniforms.uSize.value += (sizeTarget - mat.uniforms.uSize.value) * k;
+      mat.uniforms.uTime.value = t;
+      label.material.opacity += ((labelOn ? 1 : 0) - label.material.opacity) * k;
+      label.scale.setScalar(0.6 + 0.4 * label.material.opacity);
+      label.position.y = aspect + 0.22 + Math.sin(t * 2) * 0.02;
       glow.material.opacity = 0.55 + Math.sin(t * 3) * 0.2;
+
       for (const s of sparkles) {
         const u = s.userData;
         const f = (t * u.speed + u.phase) % 1;
-        s.position.set(u.x + Math.sin(t + u.phase * 6) * 0.03, u.y, 0.05 + f * 1.0);
+        s.position.set(u.x + Math.sin(t + u.phase * 6) * 0.03, u.y, 0.05 + f * 1.1);
         s.material.opacity = Math.sin(Math.PI * f) * clamp(e / 0.6);
         s.scale.setScalar(u.size * (0.6 + 0.4 * Math.sin(Math.PI * f)));
       }
@@ -225,10 +442,14 @@ async function startAR() {
     status('');
     hint(true, '카드 앞면 그림을 화면 가운데에 맞춰 주세요');
     const clock = new THREE.Clock();
+    const size = new THREE.Vector2();
     renderer.setAnimationLoop(() => {
+      content.setViewportHeight(renderer.getDrawingBufferSize(size).y);
       content.update(clock.getElapsedTime());
       renderer.render(scene, camera);
     });
+    // Tap the screen to replay the show.
+    $('stage').addEventListener('click', () => { if (content.root.visible) content.reset(); });
   } catch (err) {
     console.error(err);
     status('');
@@ -253,7 +474,7 @@ function startPreview(fromAR) {
   stage.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#f4efe2');
+  scene.background = new THREE.Color('#0b1026');
   const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 50);
   const placeCamera = () => {
     const portrait = innerWidth / innerHeight < 1;
@@ -267,7 +488,7 @@ function startPreview(fromAR) {
   world.position.y = -0.1;
   scene.add(world);
 
-  const table = new THREE.Mesh(new THREE.CircleGeometry(2.2, 64), new THREE.MeshBasicMaterial({ color: '#e7dcc4' }));
+  const table = new THREE.Mesh(new THREE.CircleGeometry(2.2, 64), new THREE.MeshBasicMaterial({ color: '#1a2444' }));
   table.rotation.x = -Math.PI / 2;
   table.position.y = -0.003;
   world.add(table);
@@ -284,9 +505,20 @@ function startPreview(fromAR) {
   cardBase.add(paper, flat);
   world.add(cardBase);
 
-  const content = buildContent(art.img);
+  const content = buildContent(art.img, { night: true });
   content.root.rotation.x = -Math.PI / 2;
   world.add(content.root);
+
+  // A few stars in the night sky.
+  const starGeo = new THREE.BufferGeometry();
+  const starPos = new Float32Array(600 * 3);
+  const srand = window.ARC.rng('stars');
+  for (let i = 0; i < 600; i++) {
+    const a = srand() * Math.PI * 2, y = 0.2 + srand() * 0.8, r = 12;
+    starPos.set([Math.cos(a) * r * Math.sqrt(1 - y * y), y * r, Math.sin(a) * r * Math.sqrt(1 - y * y)], i * 3);
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: '#ffffff', size: 0.04, transparent: true, opacity: 0.8 })));
 
   let drag = null, rotY = 0, auto = true;
   renderer.domElement.addEventListener('pointerdown', (e) => { drag = e.clientX; auto = false; });
@@ -304,7 +536,16 @@ function startPreview(fromAR) {
   });
 
   const clock = new THREE.Clock();
+  const size = new THREE.Vector2();
+  let tapStart = null;
+  renderer.domElement.addEventListener('pointerdown', (e) => { tapStart = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    // A tap (not a drag) replays the show.
+    if (tapStart && Math.hypot(e.clientX - tapStart[0], e.clientY - tapStart[1]) < 6) content.reset();
+    tapStart = null;
+  });
   renderer.setAnimationLoop(() => {
+    content.setViewportHeight(renderer.getDrawingBufferSize(size).y);
     const t = clock.getElapsedTime();
     if (auto) rotY = Math.sin(t * 0.4) * 0.5;
     world.rotation.y = rotY;
