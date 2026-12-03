@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>샘플 QR - K-컬처 AR 카드</title>
+  <link rel="stylesheet" href="css/card.css">
+  <style>
+    body { margin: 0; background: #f4efe2; font-family: "Pretendard", "Malgun Gothic", sans-serif; color: #1d1d1f; }
+    main { display: flex; flex-wrap: wrap; gap: 40px; justify-content: center; align-items: flex-start; padding: 30px 20px; }
+    main > div:first-child { zoom: 1.6; }
+    .qr { background: #fff; padding: 20px; border-radius: 16px; text-align: center; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
+    .qr svg { width: 300px; height: 300px; display: block; }
+    .qr p { margin: 12px 0 0; font-size: 14px; word-break: break-all; max-width: 300px; }
+    .note { max-width: 760px; margin: 0 auto 40px; padding: 0 20px; line-height: 1.6; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+  <script src="config.js"></script>
+  <script src="data/cards.js"></script>
+  <script src="js/common.js"></script>
+  <script src="js/cardface.js"></script>
+</head>
+<body>
+  <main id="main"></main>
+  <div class="note" id="note"></div>
+  <script>
+    // ?base=http://192.168.0.177:8765/ 처럼 휴대폰에서 열 수 있는 주소를 넘깁니다. &id=001 로 카드를 고릅니다.
+    const q = new URLSearchParams(location.search);
+    const base = q.get('base') || ARC.baseUrl();
+    const card = getCard(q.get('id') || '001');
+    const url = `${base}ar.html?id=${card.id}`;
+    ARC.loadCardImage(card, 1024).then((img) => {
+      // The card front reads the QR address from localStorage: set it only while drawing, then restore it.
+      const saved = localStorage.getItem('arcards.baseUrl');
+      localStorage.setItem('arcards.baseUrl', base);
+      const front = CardFace.front(card, img.url);
+      if (saved === null) localStorage.removeItem('arcards.baseUrl'); else localStorage.setItem('arcards.baseUrl', saved);
+      document.getElementById('main').innerHTML =
+        `<div>${front}</div>` +
+        `<div class="qr">${CardFace.qrSvg(url)}<p>${CardFace.esc(url)}</p></div>`;
+      document.getElementById('note').innerHTML = location.protocol === 'https:' || base.startsWith('https:')
+        ? 'QR을 찍어 AR 화면을 연 뒤, <b>AR 시작하기</b>를 누르고 왼쪽 카드 그림을 비추세요.'
+        : '이 주소는 HTTPS가 아니어서 휴대폰 카메라 AR은 켜지지 않습니다. QR로 열면 <b>카메라 없이 3D 보기</b>로 그림이 솟아오르는 모습을 확인할 수 있습니다. 실제 카메라 AR은 HTTPS로 배포한 뒤에 동작합니다.';
+    });
+  </script>
+</body>
+</html>
