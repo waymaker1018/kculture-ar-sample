@@ -20,7 +20,6 @@ function fillText() {
   $('introName').textContent = ko ? card.ko : card.en;
   $('introEn').textContent = ko ? `${card.en} · ${card.rom}` : `${card.ko} · ${card.rom}`;
   $('introDesc').textContent = ko ? card.desc : card.descEn;
-  $('hudEmoji').textContent = card.emoji;
   $('hudName').textContent = ko ? card.ko : card.en;
   $('hudSub').textContent = ko ? `${card.en} · ${card.rom}` : `${card.ko} (${card.rom})`;
   $('hudDesc').textContent = ko ? card.desc : card.descEn;
@@ -51,6 +50,7 @@ $('btnBack').onclick = () => location.reload();
 
 const art = await window.ARC.loadCardImage(card);
 $('introImg').src = art.url;
+$('hudThumb').src = art.url;
 
 // ---------- 3D content shared by AR and preview ----------
 function canvasTexture(w, h, draw) {
@@ -101,7 +101,7 @@ function glowTexture() {
 
 // Drone show: thousands of glowing points lift off the card, fly into the shape of the
 // card picture (with depth from brightness), then the real picture appears. After that the
-// swarm keeps changing formation: picture -> burst sphere -> the card's emoji -> picture.
+// swarm keeps changing formation: picture -> burst sphere -> the card's Korean name -> picture.
 // Everything is built from the card image itself, so it works for all 100 cards.
 const GRID = 80;            // picture is sampled on an 80 x 80 grid (~6400 drones)
 const DEPTH = 0.16;         // how far bright pixels come forward (relief)
@@ -132,23 +132,36 @@ function samplePicture(image, aspect) {
   return pts;
 }
 
-function sampleEmoji(ch) {
-  const S = 96;
+// The card's Korean name written in light, like a drone show spelling a word.
+// Long names with a space go on two lines. Returns points in a box of width 1
+// (x -0.5..0.5, y 0..h) plus that height.
+function sampleName(text) {
+  const F = 110, PAD = 12;
+  const font = `900 ${F}px "Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif`;
+  let lines = [text];
+  if (text.length > 5 && text.includes(' ')) {
+    const mid = text.length / 2;
+    let cut = -1;
+    for (let i = 0; i < text.length; i++) if (text[i] === ' ' && (cut < 0 || Math.abs(i - mid) < Math.abs(cut - mid))) cut = i;
+    lines = [text.slice(0, cut), text.slice(cut + 1)];
+  }
+  const probe = document.createElement('canvas').getContext('2d');
+  probe.font = font;
+  const W = Math.ceil(Math.max(...lines.map((l) => probe.measureText(l).width))) + PAD * 2;
+  const LH = F * 1.15, H = Math.ceil(LH * lines.length) + PAD * 2;
   const cv = document.createElement('canvas');
-  cv.width = cv.height = S;
+  cv.width = W; cv.height = H;
   const g = cv.getContext('2d', { willReadFrequently: true });
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = `${S * 0.8}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
-  g.fillText(ch, S / 2, S / 2 + 4);
-  const px = g.getImageData(0, 0, S, S).data;
+  g.font = font; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fff';
+  lines.forEach((l, n) => g.fillText(l, W / 2, PAD + LH * (n + 0.5)));
+  const px = g.getImageData(0, 0, W, H).data;
   const pts = [];
-  for (let j = 0; j < S; j++) {
-    for (let i = 0; i < S; i++) {
-      const k = (j * S + i) * 4;
-      if (px[k + 3] > 140) pts.push({ x: i / S - 0.5, y: 1 - j / S, r: px[k] / 255, g: px[k + 1] / 255, b: px[k + 2] / 255 });
+  for (let j = 0; j < H; j += 2) {
+    for (let i = 0; i < W; i += 2) {
+      if (px[(j * W + i) * 4 + 3] > 140) pts.push({ x: i / W - 0.5, y: (H - j) / W });
     }
   }
-  return pts.length > 60 ? pts : null; // no colour-emoji font: skip this formation
+  return pts.length > 60 ? { pts, h: H / W } : null; // no font at all: skip this formation
 }
 
 function buildContent(image, opts = {}) {
@@ -227,17 +240,20 @@ function buildContent(image, opts = {}) {
     shapes.sphere.col.set([sc.r, sc.g, sc.b], i * 3);
   }
 
-  // The card's emoji, standing up and puffed out a little.
-  const emojiPts = sampleEmoji(card.emoji);
-  if (emojiPts) {
-    shapes.emoji = make();
+  // The card's Korean name spelled in light, centred where the picture stands,
+  // coloured from the category colour to warm gold across the word.
+  const name = sampleName(card.ko);
+  if (name) {
+    shapes.name = make();
+    const gold = new THREE.Color('#ffd76a'), nc = new THREE.Color();
+    const W = 0.95, y0 = (aspect - name.h * W) / 2;
     for (let i = 0; i < N; i++) {
-      const p = emojiPts[Math.floor(rand() * emojiPts.length)];
-      const jx = (rand() - 0.5) / 96, jy = (rand() - 0.5) / 96;
-      const dz = (rand() - 0.5) * 0.08 * Math.cos((p.x) * Math.PI) * Math.cos((p.y - 0.5) * Math.PI);
-      toAnchor((p.x + jx) * 0.95, (p.y + jy) * 0.95 * aspect + 0.05, dz);
-      shapes.emoji.pos.set([v.x, v.y, v.z], i * 3);
-      shapes.emoji.col.set([p.r, p.g, p.b], i * 3);
+      const p = name.pts[Math.floor(rand() * name.pts.length)];
+      const jx = (rand() - 0.5) * 0.006, jy = (rand() - 0.5) * 0.006;
+      toAnchor((p.x + jx) * W, y0 + (p.y + jy) * W, (rand() - 0.5) * 0.03);
+      shapes.name.pos.set([v.x, v.y, v.z], i * 3);
+      nc.copy(catSoft).lerp(gold, p.x + 0.5).lerp(new THREE.Color(1, 1, 1), 0.25);
+      shapes.name.col.set([nc.r, nc.g, nc.b], i * 3);
     }
   }
 
@@ -289,15 +305,13 @@ function buildContent(image, opts = {}) {
   swarm.frustumCulled = false;
   root.add(swarm);
 
-  // Sparkles rising from the card: the card's emoji plus stars (kept from the first version).
+  // Star sparkles rising from the card.
   const sparkles = [];
-  const texEmoji = glyphTexture(card.emoji);
   const texStar = glyphTexture('✦', cat.accent);
   for (let i = 0; i < 18; i++) {
-    const isEmoji = i % 4 === 0;
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: isEmoji ? texEmoji : texStar, transparent: true, depthWrite: false }));
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: texStar, transparent: true, depthWrite: false }));
     const a = rand() * Math.PI * 2, d = 0.3 + rand() * 0.45;
-    s.userData = { x: Math.cos(a) * d, y: Math.sin(a) * d * aspect, speed: 0.15 + rand() * 0.25, phase: rand(), size: isEmoji ? 0.14 : 0.06 + rand() * 0.04 };
+    s.userData = { x: Math.cos(a) * d, y: Math.sin(a) * d * aspect, speed: 0.15 + rand() * 0.25, phase: rand(), size: 0.06 + rand() * 0.04 };
     s.scale.setScalar(0.001);
     root.add(s);
     sparkles.push(s);
@@ -325,7 +339,7 @@ function buildContent(image, opts = {}) {
   const loop = [
     [0.0, () => { picTarget = 0; alphaTarget = 1; sizeTarget = 1.1; labelOn = false; }],
     [0.5, (t) => fly('sphere', t, 1.5, 0.5, 0.3)],
-    [3.5, (t) => fly(shapes.emoji ? 'emoji' : 'picture', t, 1.6, 0.6, 0.2)],
+    [3.5, (t) => fly(shapes.name ? 'name' : 'picture', t, 1.6, 0.6, 0.2)],
     [7.5, (t) => fly('picture', t, 1.8, 0.7, 0.35)],
     [10.6, () => { picTarget = 1; alphaTarget = 0.35; sizeTarget = 0.7; labelOn = true; }],
   ];

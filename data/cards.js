@@ -38,7 +38,6 @@ window.CARDS = [
     "ko": "경복궁",
     "en": "Gyeongbokgung Palace",
     "rom": "Gyeongbokgung",
-    "emoji": "🏯",
     "desc": "조선 왕조의 으뜸 궁궐로, 1395년에 지어졌어요.",
     "descEn": "The main royal palace of the Joseon Dynasty, built in 1395.",
     "note": ""
@@ -49,7 +48,6 @@ window.CARDS = [
     "ko": "거북선",
     "en": "Turtle Ship",
     "rom": "Geobukseon",
-    "emoji": "🐢",
     "desc": "이순신 장군이 이끈 철갑 덮개의 배예요.",
     "descEn": "The armored ship led by Admiral Yi Sun-sin.",
     "note": ""

@@ -39,11 +39,13 @@
     </div>`;
   }
 
-  function back(card) {
+  // The back shows the card's own picture as a round medallion (no emoji: emoji sets
+  // have no Korean buildings, food or clothes and show Japanese or Western ones instead).
+  function back(card, imgUrl) {
     const C = window.AR_CONFIG || {};
     return `<div class="card back" style="${vars(card)}">
       <div class="cb-brand">${esc(C.BRAND_KO || '')}<small>${esc(C.BRAND_EN || '')}</small></div>
-      <div class="cb-emoji">${esc(card.emoji)}</div>
+      <div class="cb-pic">${imgUrl ? `<img src="${imgUrl}" alt="">` : `<span>${card.id}</span>`}</div>
       <div class="cb-title">${esc(card.ko)}<small>${esc(card.en)}</small></div>
       <p class="cb-desc">${esc(card.desc)}</p>
       <p class="cb-desc en">${esc(card.descEn)}</p>

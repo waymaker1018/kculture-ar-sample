@@ -48,8 +48,9 @@
     g.stroke();
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.font = `${size * 0.26}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
-    g.fillText(card.emoji, size / 2, size * 0.47);
+    g.fillStyle = cat.color;
+    g.font = `900 ${size * 0.17}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`;
+    g.fillText(card.id, size / 2, size * 0.47);
     g.fillStyle = '#1d1d1f';
     g.font = `bold ${size * 0.06}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`;
     g.fillText(card.ko, size / 2, size * 0.7);
