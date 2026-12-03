@@ -8,7 +8,7 @@
   <style>
     body { margin: 0; background: #f4efe2; font-family: "Pretendard", "Malgun Gothic", sans-serif; color: #1d1d1f; }
     main { display: flex; flex-wrap: wrap; gap: 40px; justify-content: center; align-items: flex-start; padding: 30px 20px; }
-    main > div:first-child { zoom: 1.6; }
+    #front { flex: none; }
     .qr { background: #fff; padding: 20px; border-radius: 16px; text-align: center; box-shadow: 0 4px 14px rgba(0,0,0,.12); }
     .qr svg { width: 300px; height: 300px; display: block; }
     .qr p { margin: 12px 0 0; font-size: 14px; word-break: break-all; max-width: 300px; }
@@ -36,12 +36,25 @@
       const front = CardFace.front(card, img.url);
       if (saved === null) localStorage.removeItem('arcards.baseUrl'); else localStorage.setItem('arcards.baseUrl', saved);
       document.getElementById('main').innerHTML =
-        `<div>${front}</div>` +
+        `<div id="front">${front}</div>` +
         `<div class="qr">${CardFace.qrSvg(url)}<p>${CardFace.esc(url)}</p></div>`;
       document.getElementById('note').innerHTML = location.protocol === 'https:' || base.startsWith('https:')
         ? 'QR을 찍어 AR 화면을 연 뒤, <b>AR 시작하기</b>를 누르고 왼쪽 카드 그림을 비추세요.'
         : '이 주소는 HTTPS가 아니어서 휴대폰 카메라 AR은 켜지지 않습니다. QR로 열면 <b>카메라 없이 3D 보기</b>로 그림이 솟아오르는 모습을 확인할 수 있습니다. 실제 카메라 AR은 HTTPS로 배포한 뒤에 동작합니다.';
+      fitFront();
     });
+    // Show the card as large as the window allows, so a phone camera can recognise it on screen.
+    function fitFront() {
+      const el = document.getElementById('front');
+      if (!el) return;
+      el.style.zoom = 1;
+      const r = el.getBoundingClientRect();
+      const wide = innerWidth >= 700;
+      const availW = wide ? innerWidth - 440 : innerWidth - 40;
+      const z = Math.max(1, Math.min((innerHeight - 60) / r.height, availW / r.width));
+      el.style.zoom = z.toFixed(2);
+    }
+    addEventListener('resize', fitFront);
   </script>
 </body>
 </html>

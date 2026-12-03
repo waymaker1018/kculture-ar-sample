@@ -432,6 +432,12 @@ async function startAR() {
     });
     const { renderer, scene, camera } = mind;
     const content = buildContent(art.img);
+    // Make the show bigger than the printed picture (cards are small, often only a few cm),
+    // keeping its base on the picture's bottom edge.
+    const AR_SCALE = 1.8;
+    const aspect = art.img.height / art.img.width;
+    content.root.scale.setScalar(AR_SCALE);
+    content.root.position.y = (AR_SCALE - 1) * aspect / 2;
     const anchor = mind.addAnchor(0);
     anchor.group.add(content.root);
     content.root.visible = false;
